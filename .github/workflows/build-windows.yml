@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       publish_release:
@@ -13,7 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: dlt-analyzer-pro-520-${{ github.ref }}
@@ -158,36 +161,60 @@ jobs:
           path: |
             release/SHA256SUMS.txt
             release/VERSION.txt
-            RELEASE_NOTES_5.2.0.md
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish GitHub Release
-        if: ${{ inputs.publish_release }}
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: DLT-Analyzer-Pro-5.2.0-*
+          path: release
+          merge-multiple: true
+
+      - name: Publish immutable GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v5.2.0"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          $expectedSha = "${{ github.sha }}"
           git fetch --tags --force
-          if (-not (git tag --list $tag)) {
-            git tag -a $tag -m "DLT Analyzer Pro 5.2 三种彩票可信分析版"
-            git push origin $tag
+
+          gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release $tag already exists. Release assets are immutable; bump the version instead of replacing them."
+          }
+
+          $existingTag = git tag --list $tag
+          if ($existingTag) {
+            $tagCommit = (git rev-list -n 1 $tag).Trim()
+            if ($tagCommit -ne $expectedSha) {
+              throw "Tag $tag points to $tagCommit, not this workflow commit $expectedSha. Bump the version before publishing."
+            }
+            throw "Tag $tag already exists for commit $expectedSha. Release assets cannot be added to an existing version; bump the version."
           }
 
           $assets = @(
-            "release\DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe",
-            "release\DLT_Analyzer_Pro_5.2.0_3Games_Portable_x64.zip",
-            "release\SHA256SUMS.txt",
-            "release\VERSION.txt"
+            "release/DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe",
+            "release/DLT_Analyzer_Pro_5.2.0_3Games_Portable_x64.zip",
+            "release/SHA256SUMS.txt",
+            "release/VERSION.txt"
           )
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-          } else {
-            gh release create $tag @assets `
-              --title "DLT Analyzer Pro 5.2 三种彩票可信分析版" `
-              --notes-file "RELEASE_NOTES_5.2.0.md"
-          }
+          gh release create $tag @assets `
+            --target $expectedSha `
+            --title "DLT Analyzer Pro 5.2 三种彩票可信分析版" `
+            --notes-file "RELEASE_NOTES_5.2.0.md"
