@@ -19,8 +19,8 @@ def _defaults() -> dict[str, object]:
         "weights": dict(DEFAULT_WEIGHTS),
         "front_weights": {},
         "back_weights": {},
-        "front_model_share": 1.0,
-        "back_model_share": 1.0,
+        "front_model_share": 0.0,
+        "back_model_share": 0.0,
         "baseline_guard": True,
         "simulations": 1_000_000,
         "ga_population": 260,
@@ -68,12 +68,34 @@ def load_ai_settings() -> dict[str, object]:
                     for name in DEFAULT_WEIGHTS
                     if name in zone_weights
                 }
-        defaults["front_model_share"] = float(defaults.get("front_model_share", 1.0))
-        defaults["back_model_share"] = float(defaults.get("back_model_share", 1.0))
-        defaults["baseline_guard"] = bool(defaults.get("baseline_guard", True))
+        # Only a result produced by the current independent guard may enable
+        # model blending.  Legacy settings and the old experimental optimizer
+        # could persist a 100% model share without an independent holdout.
+        last_dynamic = defaults.get("last_dynamic_result")
+        trusted_result = (
+            last_dynamic
+            if isinstance(last_dynamic, dict)
+            and last_dynamic.get("evaluation_version") == 2
+            else None
+        )
+        if trusted_result is None:
+            defaults["front_model_share"] = 0.0
+            defaults["back_model_share"] = 0.0
+        else:
+            defaults["front_model_share"] = min(
+                1.0, max(0.0, float(trusted_result.get("front_model_share", 0.0)))
+            )
+            defaults["back_model_share"] = min(
+                1.0, max(0.0, float(trusted_result.get("back_model_share", 0.0)))
+            )
+        # The formal prediction path never permits bypassing the baseline
+        # guard. Keep the field for settings-file compatibility only.
+        defaults["baseline_guard"] = True
         return defaults
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return defaults
+        # ``defaults`` may already have been partially updated from a corrupt
+        # file. Always return a fresh safe baseline on any validation failure.
+        return _defaults()
 
 
 def save_ai_settings(
@@ -142,6 +164,7 @@ def save_ai_settings(
 
 def dynamic_result_to_dict(result: DynamicWeightResult) -> dict:
     return {
+        "evaluation_version": 2,
         "periods": result.periods,
         "weights": dict(result.weights),
         "confidence": result.confidence,

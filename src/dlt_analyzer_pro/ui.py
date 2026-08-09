@@ -322,7 +322,7 @@ class DLTApplication:
         toolbar = ttk.Frame(page, style="App.TFrame")
         toolbar.pack(fill="x", pady=(0, 10))
         ttk.Button(toolbar, text="在线更新开奖", style="Accent.TButton", command=lambda: self.update_online(manual=True)).pack(side="left")
-        ttk.Button(toolbar, text="官网校验21001—26081", style="Secondary.TButton", command=lambda: self.update_online(manual=True, full_sync=True)).pack(side="left", padx=8)
+        ttk.Button(toolbar, text="官网全量校验（至最新）", style="Secondary.TButton", command=lambda: self.update_online(manual=True, full_sync=True)).pack(side="left", padx=8)
         ttk.Button(toolbar, text="导入 CSV / XLSX", style="Secondary.TButton", command=self.import_draws).pack(side="left", padx=8)
         ttk.Button(toolbar, text="导出全部开奖", style="Secondary.TButton", command=self.export_draws).pack(side="left", padx=(0, 8))
         ttk.Button(toolbar, text="备份数据库", style="Secondary.TButton", command=self.backup_database).pack(side="left")
@@ -813,7 +813,11 @@ class DLTApplication:
                 )
                 self.root.after(0, lambda: self._display_backtest(result))
             except Exception as exc:
-                self.root.after(0, lambda: messagebox.showerror("验证失败", str(exc)))
+                message = str(exc)
+                self.root.after(
+                    0,
+                    lambda value=message: messagebox.showerror("验证失败", value),
+                )
             finally:
                 self.root.after(0, lambda: self.backtest_button.configure(state="normal"))
 
@@ -1019,7 +1023,7 @@ class DLTApplication:
 
     def _initial_official_sync(self) -> None:
         draws = self.database.all_draws()
-        needs_full_sync = any(draw.draw_date is None for draw in draws)
+        needs_full_sync = not draws or any(draw.draw_date is None for draw in draws)
         self.update_online(manual=False, full_sync=needs_full_sync)
 
     def update_online(self, manual: bool = True, full_sync: bool = False) -> None:
@@ -1029,14 +1033,14 @@ class DLTApplication:
             return
 
         self.update_in_progress = True
-        action_text = "正在从中国体彩网校验21001—26081…" if full_sync else "正在连接中国体彩网检查新期开奖…"
+        action_text = "正在从中国体彩网全量校验至最新一期…" if full_sync else "正在连接中国体彩网检查新期开奖…"
         self.footer_var.set(action_text)
         self.status_var.set(action_text)
 
         def worker() -> None:
             try:
                 updater = OfficialDrawUpdater(self.database)
-                result = updater.sync_range("21001", "26081") if full_sync else updater.update()
+                result = updater.sync_range() if full_sync else updater.update()
                 self.root.after(
                     0,
                     lambda value=result: self._finish_online_update(value, manual),
@@ -1065,8 +1069,8 @@ class DLTApplication:
                 dlt_updater = OfficialDrawUpdater(self.database)
                 local_draws = self.database.all_draws()
                 full_result = None
-                if any(draw.draw_date is None for draw in local_draws):
-                    full_result = dlt_updater.sync_range("21001", "26081")
+                if not local_draws or any(draw.draw_date is None for draw in local_draws):
+                    full_result = dlt_updater.sync_range()
                 incremental_result = dlt_updater.update()
 
                 digit_updater = OfficialDigitUpdater(self.database)
@@ -1128,7 +1132,10 @@ class DLTApplication:
                 messagebox.showinfo("更新完成", message)
         else:
             if result.full_sync:
-                message = f"官网全量校验完成：共核对 {result.fetched} 期（21001—26081）。"
+                message = (
+                    f"官网全量校验完成：共核对 {result.fetched} 期，"
+                    f"最新期号 {result.latest_remote_issue or '-'}。"
+                )
             else:
                 message = f"已检查中国体彩网，当前已是最新期号 {result.latest_remote_issue or '-'}。"
             self.footer_var.set(message)

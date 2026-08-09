@@ -368,7 +368,7 @@ class DigitGamesWindow:
                 self.window.after(0, lambda: self._finish_sync(result, manual))
             except Exception as exc:
                 logging.getLogger(__name__).exception("Digit official sync failed")
-                self.window.after(0, lambda: self._fail_task(f"同步失败：{exc}", manual))
+                self._defer_task_failure(f"同步失败：{exc}", manual)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -432,7 +432,7 @@ class DigitGamesWindow:
                 self.window.after(0, lambda: self._finish_training(report))
             except Exception as exc:
                 logging.getLogger(__name__).exception("Digit model training failed")
-                self.window.after(0, lambda: self._fail_task(f"训练失败：{exc}", True))
+                self._defer_task_failure(f"训练失败：{exc}", True)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -521,7 +521,7 @@ class DigitGamesWindow:
                 self.window.after(0, lambda: self._finish_backtest(result))
             except Exception as exc:
                 logging.getLogger(__name__).exception("Digit backtest failed")
-                self.window.after(0, lambda: self._fail_task(f"回测失败：{exc}", True))
+                self._defer_task_failure(f"回测失败：{exc}", True)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -563,6 +563,19 @@ class DigitGamesWindow:
         self.status_var.set(message + "；本地数据仍可使用")
         if manual:
             messagebox.showerror("操作失败", message, parent=self.window)
+
+    def _defer_task_failure(self, message: str, manual: bool) -> None:
+        """Report a worker failure without retaining an ``except`` variable.
+
+        Python clears the exception target when an ``except`` block exits.  A
+        Tk callback that closes over that target can therefore raise
+        ``NameError`` instead of resetting the busy state.  Capture the fully
+        rendered values as callback defaults before the worker continues.
+        """
+        self.window.after(
+            0,
+            lambda value=message, notify=manual: self._fail_task(value, notify),
+        )
 
     @staticmethod
     def _clear_tree(tree: ttk.Treeview) -> None:

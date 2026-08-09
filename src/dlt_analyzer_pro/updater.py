@@ -22,7 +22,8 @@ API_URL = (
 )
 GAME_NO = "85"
 DEFAULT_START_ISSUE = "21001"
-DEFAULT_END_ISSUE = "26081"
+DEFAULT_END_ISSUE: str | None = None
+INCREMENTAL_LOOKBACK_DRAWS = 50
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -103,17 +104,22 @@ def parse_api_record(record: dict) -> Draw:
     result = str(record.get("lotteryDrawResult", "")).strip()
     draw_time = str(record.get("lotteryDrawTime", "")).strip()
 
-    values = [int(value) for value in result.replace(",", " ").split() if value]
+    if len(issue) != 5 or not issue.isdigit():
+        raise UpdateError(f"无效期号：{issue or '空值'}")
+    try:
+        values = [int(value) for value in result.replace(",", " ").split() if value]
+    except ValueError as exc:
+        raise UpdateError(f"{issue} 的开奖号码包含非数字内容") from exc
     if len(values) != 7:
         raise UpdateError(f"{issue or '未知期号'} 的开奖号码不是7个")
 
-    parsed_date = None
-    if draw_time:
-        date_text = draw_time[:10]
-        try:
-            parsed_date = datetime.strptime(date_text, "%Y-%m-%d").date()
-        except ValueError as exc:
-            raise UpdateError(f"{issue} 的开奖日期无法识别：{draw_time}") from exc
+    if not draw_time:
+        raise UpdateError(f"{issue} 缺少开奖日期")
+    date_text = draw_time[:10]
+    try:
+        parsed_date = datetime.strptime(date_text, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise UpdateError(f"{issue} 的开奖日期无法识别：{draw_time}") from exc
 
     draw = Draw(
         issue=issue,
@@ -141,17 +147,46 @@ def parse_api_payload(payload: dict) -> list[Draw]:
         raise UpdateError("中国体彩网接口 list 数据格式异常")
 
     draws: list[Draw] = []
-    for record in records:
+    for index, record in enumerate(records, start=1):
         if not isinstance(record, dict):
-            continue
+            raise UpdateError(f"中国体彩网第 {index} 条记录不是对象")
         status = record.get("lotteryDrawStatus")
         if status not in (None, 20, "20"):
             continue
         try:
             draws.append(parse_api_record(record))
-        except (ValueError, UpdateError):
-            continue
+        except (ValueError, UpdateError) as exc:
+            issue = str(record.get("lotteryDrawNum", "")).strip() or "未知期号"
+            raise UpdateError(
+                f"中国体彩网记录 {issue} 校验失败：{exc}"
+            ) from exc
     return draws
+
+
+def find_issue_gaps(
+    issues: set[str],
+    start_issue: int,
+    end_issue: int,
+) -> list[str]:
+    """Return missing YYNNN issue numbers, respecting annual sequence resets."""
+    start_year, start_sequence = divmod(int(start_issue), 1000)
+    end_year, end_sequence = divmod(int(end_issue), 1000)
+    existing = {int(issue) for issue in issues}
+    missing: list[str] = []
+    for year in range(start_year, end_year + 1):
+        lower = start_sequence if year == start_year else 1
+        upper = end_sequence if year == end_year else max(
+            (number % 1000 for number in existing if number // 1000 == year),
+            default=0,
+        )
+        if upper < lower:
+            missing.append(f"{year:02d}{lower:03d}")
+            continue
+        for sequence in range(lower, upper + 1):
+            issue = year * 1000 + sequence
+            if issue not in existing:
+                missing.append(f"{issue:05d}")
+    return missing
 
 
 class OfficialDrawUpdater:
@@ -166,18 +201,42 @@ class OfficialDrawUpdater:
         self.fetcher = fetcher
 
     def update(self, max_pages: int = 30) -> UpdateResult:
-        """Incrementally add draws newer than the latest local issue."""
-        existing = {draw.issue for draw in self.database.all_draws()}
-        latest_local = self.database.latest_issue()
-        lower_bound = int(latest_local) + 1 if latest_local and latest_local.isdigit() else 1
+        """Refresh a recent overlap and add new draws without preserving gaps."""
+        existing_draws = self.database.all_draws()
+        existing = {draw.issue: draw for draw in existing_draws}
+        recent = sorted(existing_draws, key=lambda draw: int(draw.issue))[
+            -INCREMENTAL_LOOKBACK_DRAWS:
+        ]
+        lower_bound = (
+            int(recent[0].issue)
+            if recent
+            else int(DEFAULT_START_ISSUE)
+        )
 
         draws, latest_remote, checked = self._fetch_range(
             start_issue=lower_bound,
             end_issue=None,
             max_pages=max_pages,
         )
+        if not draws or latest_remote is None:
+            raise UpdateError("中国体彩网没有返回可校验的增量数据")
+        issues = {draw.issue for draw in draws}
+        expected_start = f"{lower_bound:05d}"
+        expected_end = latest_remote
+        gaps = find_issue_gaps(issues, lower_bound, int(expected_end))
+        if expected_start not in issues or expected_end not in issues or gaps:
+            preview = "、".join(gaps[:10]) if gaps else "边界缺失"
+            suffix = "等" if len(gaps) > 10 else ""
+            raise UpdateError(
+                f"官网增量数据不完整（{expected_start}—{expected_end}）："
+                f"{preview}{suffix}；本次未写入，请稍后重试或执行全量校验"
+            )
+
         added = sum(draw.issue not in existing for draw in draws)
-        updated = len(draws) - added
+        updated = sum(
+            draw.issue in existing and existing[draw.issue] != draw
+            for draw in draws
+        )
         if draws:
             self.database.upsert_draws(draws)
 
@@ -194,7 +253,7 @@ class OfficialDrawUpdater:
     def sync_range(
         self,
         start_issue: str = DEFAULT_START_ISSUE,
-        end_issue: str = DEFAULT_END_ISSUE,
+        end_issue: str | None = DEFAULT_END_ISSUE,
         max_pages: int = 100,
     ) -> UpdateResult:
         """
@@ -204,8 +263,8 @@ class OfficialDrawUpdater:
         exists, while preserving draws outside the requested range.
         """
         start_number = self._issue_number(start_issue)
-        end_number = self._issue_number(end_issue)
-        if start_number > end_number:
+        end_number = self._issue_number(end_issue) if end_issue is not None else None
+        if end_number is not None and start_number > end_number:
             raise ValueError("开始期号不能大于结束期号")
 
         existing = {draw.issue for draw in self.database.all_draws()}
@@ -215,18 +274,30 @@ class OfficialDrawUpdater:
             max_pages=max_pages,
         )
         if not draws:
+            requested_end = end_issue or "官网最新期"
             raise UpdateError(
-                f"中国体彩网没有返回 {start_issue}—{end_issue} 的开奖数据"
+                f"中国体彩网没有返回 {start_issue}—{requested_end} 的开奖数据"
             )
 
         issues = {draw.issue for draw in draws}
         expected_start = str(start_number).zfill(5)
-        expected_end = str(end_number).zfill(5)
-        if expected_start not in issues or expected_end not in issues:
+        effective_end = end_number
+        if effective_end is None and latest_remote is not None:
+            effective_end = int(latest_remote)
+        expected_end = str(effective_end).zfill(5) if effective_end is not None else None
+        if expected_start not in issues or (expected_end is not None and expected_end not in issues):
             raise UpdateError(
                 f"官网数据范围不完整：实际取得 "
                 f"{min(issues, key=int)}—{max(issues, key=int)}"
             )
+        if effective_end is not None:
+            gaps = find_issue_gaps(issues, start_number, effective_end)
+            if gaps:
+                preview = "、".join(gaps[:10])
+                suffix = "等" if len(gaps) > 10 else ""
+                raise UpdateError(
+                    f"官网数据范围存在 {len(gaps)} 个缺口：{preview}{suffix}"
+                )
 
         added = sum(draw.issue not in existing for draw in draws)
         updated = len(draws) - added
