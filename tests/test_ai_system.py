@@ -31,14 +31,8 @@ def test_recent_five_years_and_statistical_components():
     front, metrics = component_scores(draws, "front", include_ml=False)
     back, _ = component_scores(draws, "back", include_ml=False)
     assert not metrics
-    assert set(front) == {
-        "bayesian",
-        "markov",
-        "omission",
-        "frequency",
-        "xgboost",
-        "lightgbm",
-    }
+    assert set(front) == {"bayesian", "markov", "omission", "frequency"}
+    assert set(back) == {"bayesian", "markov", "omission", "frequency"}
     assert all(values.shape == (35,) for values in front.values())
     assert all(values.shape == (12,) for values in back.values())
 

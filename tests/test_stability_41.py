@@ -112,11 +112,21 @@ def test_verified_database_backup_and_interval(tmp_path):
     database.upsert_draws(history()[:20])
     backup = database.verified_backup(tmp_path / "backups", retention=2)
     assert backup.exists()
+    assert backup.name.startswith("dlt_analyzer_")
+    assert "4_1" not in backup.name
     assert database.automatic_backup(
         tmp_path / "backups", retention=2, minimum_interval_hours=24
     ) is None
     healthy, detail = database.integrity_check()
     assert healthy and detail == "ok"
+
+
+def test_every_database_connection_enables_foreign_keys(tmp_path):
+    database = Database(tmp_path / "app.db")
+    database.initialize()
+
+    with database.connect() as con:
+        assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 
 def test_seed_and_crash_report(tmp_path):
