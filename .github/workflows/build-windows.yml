@@ -1,4 +1,4 @@
-name: Build DLT Analyzer Pro 5.2 Three Games
+name: Build DLT Analyzer Pro 5.2.1 Three Games
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "构建成功后同时发布 v5.2.0 GitHub Release"
+        description: "构建成功后同时发布 v5.2.1 GitHub Release"
         required: true
         type: boolean
         default: false
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: dlt-analyzer-pro-520-${{ github.ref }}
+  group: dlt-analyzer-pro-521-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -116,19 +116,19 @@ jobs:
         shell: pwsh
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "installer\DLTAnalyzerPro.iss"
-          if (!(Test-Path "release\DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe")) {
+          if (!(Test-Path "release\DLT_Analyzer_Pro_5.2.1_3Games_Setup_x64.exe")) {
             throw "Installer was not generated"
           }
 
       - name: Create portable package and checksums
         shell: pwsh
         run: |
-          $portable = "release\DLT_Analyzer_Pro_5.2.0_3Games_Portable_x64.zip"
+          $portable = "release\DLT_Analyzer_Pro_5.2.1_3Games_Portable_x64.zip"
           if (Test-Path $portable) { Remove-Item $portable -Force }
           Compress-Archive -Path "dist\DLTAnalyzerPro\*" -DestinationPath $portable -CompressionLevel Optimal
 
           $assets = @(
-            "release\DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe",
+            "release\DLT_Analyzer_Pro_5.2.1_3Games_Setup_x64.exe",
             $portable
           )
           $lines = foreach ($asset in $assets) {
@@ -141,23 +141,23 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v7
         with:
-          name: DLT-Analyzer-Pro-5.2.0-3Games-Setup-x64
-          path: release/DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe
+          name: DLT-Analyzer-Pro-5.2.1-3Games-Setup-x64
+          path: release/DLT_Analyzer_Pro_5.2.1_3Games_Setup_x64.exe
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload portable application
         uses: actions/upload-artifact@v7
         with:
-          name: DLT-Analyzer-Pro-5.2.0-3Games-Portable-x64
-          path: release/DLT_Analyzer_Pro_5.2.0_3Games_Portable_x64.zip
+          name: DLT-Analyzer-Pro-5.2.1-3Games-Portable-x64
+          path: release/DLT_Analyzer_Pro_5.2.1_3Games_Portable_x64.zip
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload release metadata
         uses: actions/upload-artifact@v7
         with:
-          name: DLT-Analyzer-Pro-5.2.0-Release-Metadata
+          name: DLT-Analyzer-Pro-5.2.1-Release-Metadata
           path: |
             release/SHA256SUMS.txt
             release/VERSION.txt
@@ -165,7 +165,7 @@ jobs:
           retention-days: 90
 
   release:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -181,18 +181,71 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v7
         with:
-          pattern: DLT-Analyzer-Pro-5.2.0-*
+          pattern: DLT-Analyzer-Pro-5.2.1-*
           path: release
           merge-multiple: true
 
+      - name: Validate release artifacts
+        shell: pwsh
+        run: |
+          $expectedVersion = "5.2.1"
+          $packages = @(
+            "release/DLT_Analyzer_Pro_5.2.1_3Games_Setup_x64.exe",
+            "release/DLT_Analyzer_Pro_5.2.1_3Games_Portable_x64.zip"
+          )
+
+          $reportedVersion = (Get-Content -Raw "release/VERSION.txt").Trim()
+          if ($reportedVersion -ne $expectedVersion) {
+            throw "VERSION.txt reports $reportedVersion, but the expected version is $expectedVersion."
+          }
+
+          foreach ($package in $packages) {
+            if (!(Test-Path $package)) {
+              throw "Missing expected release package: $package"
+            }
+          }
+
+          $verifiedFiles = @()
+          foreach ($line in Get-Content "release/SHA256SUMS.txt") {
+            if ($line -notmatch '^([0-9a-fA-F]{64})\s{2}(.+)$') {
+              throw "Malformed checksum entry: $line"
+            }
+            $expectedHash = $Matches[1].ToLower()
+            $fileName = $Matches[2]
+            $assetPath = Join-Path "release" $fileName
+            if (!(Test-Path $assetPath)) {
+              throw "Checksum references missing release asset: $fileName"
+            }
+            $actualHash = (Get-FileHash -Algorithm SHA256 $assetPath).Hash.ToLower()
+            if ($actualHash -ne $expectedHash) {
+              throw "SHA256 mismatch for $fileName"
+            }
+            $verifiedFiles += $fileName
+          }
+          $expectedPackageNames = @(
+            [System.IO.Path]::GetFileName($packages[0]),
+            [System.IO.Path]::GetFileName($packages[1])
+          ) | Sort-Object
+          $verifiedPackageNames = @($verifiedFiles | Sort-Object -Unique)
+          $packageDifference = Compare-Object `
+            -ReferenceObject $expectedPackageNames `
+            -DifferenceObject $verifiedPackageNames
+          if ($verifiedFiles.Count -ne 2 -or $verifiedPackageNames.Count -ne 2 -or $packageDifference) {
+            throw "SHA256SUMS.txt must contain each expected release package exactly once."
+          }
+
       - name: Publish immutable GitHub Release
+        if: ${{ inputs.publish_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v5.2.0"
+          $tag = "v5.2.1"
           $expectedSha = "${{ github.sha }}"
           git fetch --tags --force
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to fetch release tags; refusing to publish without an authoritative tag check."
+          }
 
           gh release view $tag --json tagName 2>$null
           if ($LASTEXITCODE -eq 0) {
@@ -209,12 +262,13 @@ jobs:
           }
 
           $assets = @(
-            "release/DLT_Analyzer_Pro_5.2.0_3Games_Setup_x64.exe",
-            "release/DLT_Analyzer_Pro_5.2.0_3Games_Portable_x64.zip",
+            "release/DLT_Analyzer_Pro_5.2.1_3Games_Setup_x64.exe",
+            "release/DLT_Analyzer_Pro_5.2.1_3Games_Portable_x64.zip",
             "release/SHA256SUMS.txt",
             "release/VERSION.txt"
           )
+
           gh release create $tag @assets `
             --target $expectedSha `
-            --title "DLT Analyzer Pro 5.2 三种彩票可信分析版" `
-            --notes-file "RELEASE_NOTES_5.2.0.md"
+            --title "DLT Analyzer Pro 5.2.1 三种彩票可信分析版" `
+            --notes-file "RELEASE_NOTES_5.2.1.md"

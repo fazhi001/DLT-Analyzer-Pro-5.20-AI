@@ -39,14 +39,34 @@ def main() -> int:
         errors.append(f"missing release notes: {release_notes.name}")
 
     workflow_text = (ROOT / ".github/workflows/build-windows.yml").read_text(encoding="utf-8")
-    if expected_installer not in workflow_text:
-        errors.append("workflow installer filename is inconsistent")
+    expected_portable = f"DLT_Analyzer_Pro_{version}_3Games_Portable_x64.zip"
+    expected_tag = f"v{version}"
+    expected_artifact_prefix = f"DLT-Analyzer-Pro-{version}-"
+    expected_notes = release_notes.name
+    required_workflow_values = {
+        "installer filename": expected_installer,
+        "portable filename": expected_portable,
+        "release tag": f'$tag = "{expected_tag}"',
+        "artifact prefix": expected_artifact_prefix,
+        "release notes": expected_notes,
+        "release title": f"DLT Analyzer Pro {version}",
+        "authoritative tag check": "Failed to fetch release tags",
+        "dry-run release preflight": "if: ${{ inputs.publish_release }}",
+        "version metadata validation": "$reportedVersion -ne $expectedVersion",
+        "checksum validation": "SHA256 mismatch for $fileName",
+        "checksum package set validation": "Compare-Object",
+    }
+    for label, expected_value in required_workflow_values.items():
+        if expected_value not in workflow_text:
+            errors.append(f"workflow {label} is inconsistent: missing {expected_value!r}")
 
     payload = {
         "version": version,
         "package_version": init_version,
         "installer_version": installer_version,
         "expected_installer": expected_installer,
+        "expected_portable": expected_portable,
+        "expected_tag": expected_tag,
         "passed": not errors,
         "errors": errors,
     }

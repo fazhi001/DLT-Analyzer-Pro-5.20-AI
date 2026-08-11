@@ -35,7 +35,7 @@ class DigitGamesWindow:
         self.parent = parent
         self.database = database
         self.window = tk.Toplevel(parent)
-        self.window.title("DLT Analyzer Pro 5.2 · 排列三 / 排列五中心")
+        self.window.title("DLT Analyzer Pro 5.2.1 · 排列三 / 排列五中心")
         self.window.geometry("1180x760")
         self.window.minsize(980, 650)
         self.window.transient(parent)
