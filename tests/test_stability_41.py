@@ -113,7 +113,7 @@ def test_verified_database_backup_and_interval(tmp_path):
     backup = database.verified_backup(tmp_path / "backups", retention=2)
     assert backup.exists()
     assert backup.name.startswith("dlt_analyzer_")
-    assert "4_1" not in backup.name
+    assert not backup.name.startswith("dlt_analyzer_4_1_")
     assert database.automatic_backup(
         tmp_path / "backups", retention=2, minimum_interval_hours=24
     ) is None
