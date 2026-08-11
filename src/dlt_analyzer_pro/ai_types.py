@@ -44,8 +44,11 @@ class AIConfig:
     weights: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
     front_weights: Mapping[str, float] = field(default_factory=dict)
     back_weights: Mapping[str, float] = field(default_factory=dict)
-    front_model_share: float = 1.0
-    back_model_share: float = 1.0
+    # A model must earn a non-zero share through an independent rolling
+    # evaluation.  New or legacy settings therefore start from the uniform
+    # baseline instead of silently enabling an unvalidated model.
+    front_model_share: float = 0.0
+    back_model_share: float = 0.0
     baseline_guard: bool = True
     ml_estimators: int = 140
     dynamic_periods: int = 30
@@ -82,7 +85,10 @@ class AIConfig:
 
     def zone_model_share(self, zone: str) -> float:
         value = self.front_model_share if zone == "front" else self.back_model_share
-        return min(1.0, max(0.0, float(value))) if self.baseline_guard else 1.0
+        # ``baseline_guard`` is retained for settings-file compatibility, but it
+        # must never become a switch that silently promotes an unvalidated model
+        # to a 100% share.
+        return min(1.0, max(0.0, float(value)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,8 +127,8 @@ class DynamicWeightResult:
     generated_at: str
     front_weights: Mapping[str, float] = field(default_factory=dict)
     back_weights: Mapping[str, float] = field(default_factory=dict)
-    front_model_share: float = 1.0
-    back_model_share: float = 1.0
+    front_model_share: float = 0.0
+    back_model_share: float = 0.0
     front_bss: float = 0.0
     back_bss: float = 0.0
     front_bss_ci_lower: float = 0.0
@@ -151,8 +157,8 @@ class AIReport:
     stability_notes: tuple[str, ...] = ()
     front_component_weights: Mapping[str, float] = field(default_factory=dict)
     back_component_weights: Mapping[str, float] = field(default_factory=dict)
-    front_model_share: float = 1.0
-    back_model_share: float = 1.0
+    front_model_share: float = 0.0
+    back_model_share: float = 0.0
     baseline_guard_notes: tuple[str, ...] = ()
 
 

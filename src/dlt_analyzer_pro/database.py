@@ -103,14 +103,29 @@ class Database:
     def __init__(self, path: Path | None = None):
         self.path = Path(path or database_path())
 
+    @staticmethod
+    def _open_connection(
+        path: Path,
+        *,
+        timeout: float = 20,
+    ) -> sqlite3.Connection:
+        con = sqlite3.connect(path, timeout=timeout)
+        # SQLite does not persist this setting in the database file.  It must
+        # be enabled for every application, validation and backup connection.
+        con.execute("PRAGMA foreign_keys=ON")
+        return con
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(self.path, timeout=20)
+        con = self._open_connection(self.path)
         con.row_factory = sqlite3.Row
         try:
             yield con
             con.commit()
+        except BaseException:
+            con.rollback()
+            raise
         finally:
             con.close()
 
@@ -184,7 +199,8 @@ class Database:
             ).fetchall()
         return [self._row_to_draw(r) for r in rows]
 
-    def upsert_digit_draws(self, draws: Iterable[DigitDraw]) -> int:
+    @staticmethod
+    def _digit_draw_rows(draws: Iterable[DigitDraw]) -> list[tuple[object, ...]]:
         rows: list[tuple[object, ...]] = []
         for draw in draws:
             draw.validate()
@@ -195,21 +211,45 @@ class Database:
                 draw.draw_date.isoformat() if draw.draw_date else None,
                 *digits,
             ))
+        return rows
+
+    @staticmethod
+    def _upsert_digit_rows(
+        con: sqlite3.Connection,
+        rows: list[tuple[object, ...]],
+    ) -> None:
         if not rows:
-            return 0
+            return
+        con.executemany(
+            """
+            INSERT INTO digit_draws(game, issue, draw_date, d1, d2, d3, d4, d5)
+            VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(game, issue) DO UPDATE SET
+                draw_date=excluded.draw_date,
+                d1=excluded.d1, d2=excluded.d2, d3=excluded.d3,
+                d4=excluded.d4, d5=excluded.d5
+            """,
+            rows,
+        )
+
+    def upsert_digit_draw_batches(
+        self,
+        *draw_batches: Iterable[DigitDraw],
+    ) -> tuple[int, ...]:
+        """Upsert related digit draw batches in one database transaction."""
+        row_batches = [self._digit_draw_rows(batch) for batch in draw_batches]
+        if not any(row_batches):
+            return tuple(len(rows) for rows in row_batches)
         with self.connect() as con:
-            con.executemany(
-                """
-                INSERT INTO digit_draws(game, issue, draw_date, d1, d2, d3, d4, d5)
-                VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(game, issue) DO UPDATE SET
-                    draw_date=excluded.draw_date,
-                    d1=excluded.d1, d2=excluded.d2, d3=excluded.d3,
-                    d4=excluded.d4, d5=excluded.d5
-                """,
-                rows,
-            )
-        return len(rows)
+            for rows in row_batches:
+                self._upsert_digit_rows(con, rows)
+        return tuple(len(rows) for rows in row_batches)
+
+    def upsert_digit_draws(self, draws: Iterable[DigitDraw]) -> int:
+        counts = self.upsert_digit_draw_batches(draws)
+        if not counts:
+            return 0
+        return counts[0]
 
     def digit_draw_count(self, game: str) -> int:
         with self.connect() as con:
@@ -487,7 +527,7 @@ class Database:
         retention: int = 10,
     ) -> Path:
         target = self.backup(target_dir)
-        con = sqlite3.connect(target)
+        con = self._open_connection(target)
         try:
             row = con.execute("PRAGMA quick_check").fetchone()
             detail = str(row[0]) if row else "no result"
@@ -520,7 +560,7 @@ class Database:
         source = Path(backup_path)
         if not source.exists():
             raise FileNotFoundError(source)
-        check = sqlite3.connect(source)
+        check = self._open_connection(source)
         try:
             row = check.execute("PRAGMA quick_check").fetchone()
             detail = str(row[0]) if row else "no result"
@@ -539,9 +579,9 @@ class Database:
         target_dir = Path(target_dir or (app_data_dir() / "backups"))
         target_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        target = target_dir / f"dlt_analyzer_4_1_{stamp}.db"
-        source_con = sqlite3.connect(self.path)
-        target_con = sqlite3.connect(target)
+        target = target_dir / f"dlt_analyzer_{stamp}.db"
+        source_con = self._open_connection(self.path)
+        target_con = self._open_connection(target)
         try:
             source_con.backup(target_con)
         finally:

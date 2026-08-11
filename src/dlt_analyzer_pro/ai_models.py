@@ -381,7 +381,4 @@ def component_scores(
             )
             components[model_name] = trained.current_scores
             metrics.append(trained.metric)
-    else:
-        components["xgboost"] = components["frequency"].copy()
-        components["lightgbm"] = components["frequency"].copy()
     return components, tuple(metrics)

@@ -54,8 +54,8 @@ class AIStudioWindow:
         self.dynamic_learning_rate_var = tk.DoubleVar(value=float(saved.get("dynamic_learning_rate", 0.20)))
         self.saved_front_weights = dict(saved.get("front_weights") or {})
         self.saved_back_weights = dict(saved.get("back_weights") or {})
-        self.saved_front_model_share = float(saved.get("front_model_share", 1.0))
-        self.saved_back_model_share = float(saved.get("back_model_share", 1.0))
+        self.saved_front_model_share = float(saved.get("front_model_share", 0.0))
+        self.saved_back_model_share = float(saved.get("back_model_share", 0.0))
         self.baseline_guard_enabled = bool(saved.get("baseline_guard", True))
         self.auto_update_var = tk.BooleanVar(value=bool(saved.get("auto_update", True)))
         self.deterministic_var = tk.BooleanVar(value=bool(saved.get("deterministic", True)))
@@ -150,7 +150,7 @@ class AIStudioWindow:
         settings = ttk.LabelFrame(self.model_tab, text="动态权重设置", padding=12)
         settings.pack(fill="x", pady=(0, 10))
         ttk.Label(settings, text="滚动验证期数").pack(side="left")
-        ttk.Spinbox(settings, from_=3, to=100, textvariable=self.dynamic_periods_var, width=7).pack(side="left", padx=(5, 16))
+        ttk.Spinbox(settings, from_=30, to=100, textvariable=self.dynamic_periods_var, width=7).pack(side="left", padx=(5, 16))
         ttk.Label(settings, text="学习率").pack(side="left")
         ttk.Spinbox(settings, from_=0.05, to=0.85, increment=0.05, textvariable=self.dynamic_learning_rate_var, width=7).pack(side="left", padx=(5, 16))
         ttk.Checkbutton(settings, text="一键预测前自动更新开奖", variable=self.auto_update_var).pack(side="left")
@@ -248,11 +248,11 @@ class AIStudioWindow:
     def _build_optimize_tab(self) -> None:
         controls = ttk.LabelFrame(self.optimize_tab, text="高级随机权重搜索", padding=12)
         controls.pack(fill="x", pady=(0, 10))
-        self.optimize_periods_var = tk.IntVar(value=8)
+        self.optimize_periods_var = tk.IntVar(value=30)
         self.optimize_trials_var = tk.IntVar(value=80)
         self.optimize_include_ml_var = tk.BooleanVar(value=True)
         ttk.Label(controls, text="验证期数").pack(side="left")
-        ttk.Spinbox(controls, from_=3, to=20, textvariable=self.optimize_periods_var, width=8).pack(side="left", padx=(5, 18))
+        ttk.Spinbox(controls, from_=30, to=100, textvariable=self.optimize_periods_var, width=8).pack(side="left", padx=(5, 18))
         ttk.Label(controls, text="试验次数").pack(side="left")
         ttk.Spinbox(controls, from_=20, to=500, increment=20, textvariable=self.optimize_trials_var, width=8).pack(side="left", padx=(5, 18))
         ttk.Checkbutton(controls, text="包含机器学习", variable=self.optimize_include_ml_var).pack(side="left")
@@ -331,7 +331,11 @@ class AIStudioWindow:
                     self.window.after(0, lambda: messagebox.showwarning("稳定性检查", details))
                 self.window.after(0, lambda: self.status_var.set("稳定性检查完成"))
             except Exception as exc:
-                self.window.after(0, lambda: messagebox.showerror("稳定性检查失败", str(exc)))
+                message = str(exc)
+                self.window.after(
+                    0,
+                    lambda value=message: messagebox.showerror("稳定性检查失败", value),
+                )
             finally:
                 self.window.after(0, lambda: self._set_running(False))
         threading.Thread(target=worker, daemon=True).start()
@@ -352,7 +356,11 @@ class AIStudioWindow:
                 self.window.after(0, lambda: self.backup_summary_var.set(text))
                 self.window.after(0, lambda: messagebox.showinfo("备份完成", str(path)))
             except Exception as exc:
-                self.window.after(0, lambda: messagebox.showerror("备份失败", str(exc)))
+                message = str(exc)
+                self.window.after(
+                    0,
+                    lambda value=message: messagebox.showerror("备份失败", value),
+                )
             finally:
                 self.window.after(0, lambda: self._set_running(False))
         threading.Thread(target=worker, daemon=True).start()
@@ -602,7 +610,7 @@ class AIStudioWindow:
         self.trust_conclusion_var.set(conclusion)
         self.status_var.set(
             f"基线保护完成：回测{result.periods}期｜前区模型{result.front_model_share:.0%}｜"
-            f"后区模型{result.back_model_share:.0%}｜置信度{result.confidence:.1%}"
+            f"后区模型{result.back_model_share:.0%}｜留出样本充足度{result.confidence:.1%}"
         )
         self.progress_var.set(100.0)
 
@@ -610,8 +618,8 @@ class AIStudioWindow:
         if not isinstance(payload, dict): return
         rankings = payload.get("rankings")
         if not isinstance(rankings, list): return
-        front_share = float(payload.get("front_model_share", 1.0))
-        back_share = float(payload.get("back_model_share", 1.0))
+        front_share = float(payload.get("front_model_share", 0.0))
+        back_share = float(payload.get("back_model_share", 0.0))
         front_bss = float(payload.get("front_bss", 0.0))
         back_bss = float(payload.get("back_bss", 0.0))
         self.guard_summary_var.set(
@@ -775,31 +783,22 @@ class AIStudioWindow:
         threading.Thread(target=worker, daemon=True).start()
 
     def _display_optimization(self, result) -> None:
-        for name, value in result.best_weights.items():
-            if name in self.weight_vars: self.weight_vars[name].set(round(float(value), 4))
         self._clear_tree(self.optimize_tree)
         for name, value in sorted(result.best_weights.items(), key=lambda item: item[1], reverse=True):
             self.optimize_tree.insert("", "end", values=(COMPONENT_LABELS.get(name, name), f"{value:.4f}"))
-        self.optimize_result_var.set(f"样本外Brier目标{result.best_objective:.4f}｜命中{result.front_hits:.3f}/{result.back_hits:.3f}｜Brier{result.front_brier:.4f}/{result.back_brier:.4f}")
-        self.saved_front_weights = {}
-        self.saved_back_weights = {}
-        self.saved_front_model_share = 1.0
-        self.saved_back_model_share = 1.0
-        config = self._config()
-        save_ai_settings(
-            self._weights(), config.simulations, config.ga_population, config.ga_generations,
-            config.ml_estimators, dynamic_periods=config.dynamic_periods,
-            dynamic_learning_rate=config.dynamic_learning_rate, auto_update=config.auto_update,
-            front_weights={}, back_weights={}, front_model_share=1.0,
-            back_model_share=1.0, baseline_guard=True,
+        self.optimize_result_var.set(
+            f"研究样本Brier目标{result.best_objective:.4f}｜命中{result.front_hits:.3f}/"
+            f"{result.back_hits:.3f}｜Brier{result.front_brier:.4f}/{result.back_brier:.4f}｜"
+            "仅作研究展示，不写入正式预测"
         )
-        self.status_var.set("高级优化完成，权重已保存"); self.progress_var.set(100.0)
+        self.status_var.set("高级优化完成；结果未通过独立留出验证，因此未启用")
+        self.progress_var.set(100.0)
 
     def restore_default_weights(self) -> None:
         self.saved_front_weights = {}
         self.saved_back_weights = {}
-        self.saved_front_model_share = 1.0
-        self.saved_back_model_share = 1.0
+        self.saved_front_model_share = 0.0
+        self.saved_back_model_share = 0.0
         self.baseline_guard_enabled = True
         self.guard_summary_var.set("基线保护：已恢复默认权重，下一次滚动评估后生效")
         for name, value in DEFAULT_WEIGHTS.items():
@@ -811,7 +810,7 @@ class AIStudioWindow:
             dynamic_periods=config.dynamic_periods,
             dynamic_learning_rate=config.dynamic_learning_rate,
             auto_update=config.auto_update,
-            front_weights={}, back_weights={}, front_model_share=1.0,
-            back_model_share=1.0, baseline_guard=True,
+            front_weights={}, back_weights={}, front_model_share=0.0,
+            back_model_share=0.0, baseline_guard=True,
         )
-        self.status_var.set("已恢复默认权重；建议重新运行滚动评估")
+        self.status_var.set("已恢复安全默认值；模型保持关闭，需重新通过滚动评估")

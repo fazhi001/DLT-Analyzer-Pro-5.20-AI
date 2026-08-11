@@ -106,8 +106,10 @@ def run_selftest() -> None:
             estimators=30,
             include_ml=False,
         )
-        if len(dynamic.rankings) != 6 or abs(sum(dynamic.weights.values()) - 1.0) > 1e-6:
+        if len(dynamic.rankings) != 4 or abs(sum(dynamic.weights.values()) - 1.0) > 1e-6:
             raise RuntimeError("动态权重引擎异常")
+        if dynamic.front_model_share != 0.0 or dynamic.back_model_share != 0.0:
+            raise RuntimeError("小样本动态权重未安全回退")
         database.save_ai_weight_run(
             "SELFTEST", dynamic.periods, dict(dynamic.weights), [], dynamic.confidence
         )
