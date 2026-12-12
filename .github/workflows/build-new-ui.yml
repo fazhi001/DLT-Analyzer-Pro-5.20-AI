@@ -17,7 +17,8 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --windowed --onedir --name DLTNewUI
           --paths src --collect-submodules dlt_analyzer_pro
-          --collect-all xgboost --collect-all lightgbm --collect-submodules sklearn
+          --collect-binaries xgboost --collect-data xgboost
+          --collect-binaries lightgbm --collect-data lightgbm
           --add-data "resources;resources" new_ui.py
       - uses: actions/upload-artifact@v4
         with:
