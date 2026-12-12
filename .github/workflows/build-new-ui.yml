@@ -1,0 +1,26 @@
+name: Build New UI
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: >
+          pyinstaller --noconfirm --clean --windowed --onedir --name DLTNewUI
+          --paths src --collect-submodules dlt_analyzer_pro
+          --collect-all xgboost --collect-all lightgbm --collect-submodules sklearn
+          --add-data "resources;resources" new_ui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DLTNewUI-windows
+          path: dist/DLTNewUI
+          if-no-files-found: error
