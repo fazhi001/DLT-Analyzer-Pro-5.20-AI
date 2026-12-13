@@ -3,15 +3,21 @@ import json
 import multiprocessing
 import queue
 import random
+import re
 import subprocess
 import sys
 import threading
 import tkinter as tk
+from collections import Counter
+from dataclasses import fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from dlt_analyzer_pro.ai_engine import AIPredictionSystem
+from dlt_analyzer_pro.ai_settings import load_ai_settings
+from dlt_analyzer_pro.ai_types import AIConfig
 from dlt_analyzer_pro.ai_backtest import walk_forward_ai_backtest
 from dlt_analyzer_pro.bootstrap import initialize_application
 from dlt_analyzer_pro.predictor import Prediction, PredictionEngine, next_issue
@@ -29,6 +35,26 @@ def parse(text, top):
     return {int(x) for x in cleaned.split() if 1 <= int(x) <= top}
 
 
+def understand(text):
+    """读懂一句话：胆 3 和 11，不要 5、7，来八注。号码只针对前区。"""
+    words = {c: i for i, c in enumerate("一二三四五六七八九十", 1)} | {"两": 2}
+    count, keep, drop = 5, set(), set()
+    m = re.search(r"(\d+|[一二两三四五六七八九十])\s*注", text)
+    if m:
+        count = words.get(m[1]) or int(m[1])
+        text = text[:m.start()] + text[m.end():]
+    parts = re.split(r"(不要|不选|排除|去掉|杀|胆码|胆|固定|必选|要)", text)
+    for word, tail in zip(parts[1::2], parts[2::2]):
+        target = drop if word in ("不要", "不选", "排除", "去掉", "杀") else keep
+        target |= parse(tail, 35)
+    avoid = not re.search("不避|不用避|允许热门", text)
+    return min(max(count, 1), 10), keep, drop, avoid
+
+
+def is_win(f, b):
+    return f >= 3 or (f == 2 and b >= 1) or (f == 1 and b == 2) or b == 2
+
+
 def popular(front):
     """很多人爱选的形态：全是日期号、三连号、等差。避开它们不改变中奖概率。"""
     f = sorted(front)
@@ -42,7 +68,7 @@ def smart_pick(pool, keep, drop, avoid, count=5):
     picked, seen = [], set()
     pool = list(pool)
     # 先要求各注差异大；凑不够 5 注再放宽
-    for limit, p in [(limit, p) for limit in (2, 4) for p in pool]:
+    for limit, p in [(limit, p) for limit in (2, 4, 5) for p in pool]:
         rest = [n for n in p.front if n not in keep]
         front = tuple(sorted(keep + random.sample(rest, 5 - len(keep))))
         if (front, p.back) in seen or drop & set(front) or (avoid and popular(front)):
@@ -77,8 +103,7 @@ class App:
         root.resizable(False, False)
         self.cv = tk.Canvas(root, width=W, height=720, bg=BG, highlightthickness=0)
         self.cv.pack()
-        self.keep, self.drop = tk.StringVar(), tk.StringVar()
-        self.avoid = tk.BooleanVar(value=True)
+        self.say = tk.StringVar()
         self.saved = load_saved()
         self.poll()
         self.startup()
@@ -92,6 +117,7 @@ class App:
                 return "没能自动更新，先用本地数据。"
 
         def done(note):
+            note = self.reminder() or note
             self.root.after(200, lambda: self.generate(note))
 
         self.run("正在检查最新开奖…", work, done)
@@ -122,9 +148,20 @@ class App:
             pass
         self.root.after(100, self.poll)
 
-    def generate(self, note=""):
-        keep, drop = parse(self.keep.get(), 35), parse(self.drop.get(), 35)
-        avoid = self.avoid.get()
+    def reminder(self):
+        draws = {str(d.issue): d for d in self.db.all_draws()}
+        done = [i for i in self.saved if i in draws]
+        if not done:
+            return ""
+        issue = max(done, key=int)
+        d = draws[issue]
+        hits = [(len(set(f) & set(d.front)), len(set(b) & set(d.back))) for f, b in self.saved[issue]]
+        wins = sum(is_win(*h) for h in hits)
+        best = max(hits, key=lambda h: (is_win(*h), sum(h)))
+        return f"第 {issue} 期已开奖：{len(hits)} 注里 {wins} 注达到中奖条件，最好的中前 {best[0]} 后 {best[1]}。"
+
+    def generate(self, note="", deep=False):
+        count, keep, drop, avoid = understand(self.say.get())
         if len(keep) > 4 or keep & drop:
             self.status = "胆码最多 4 个，且不能同时出现在排除号码里。"
             self.render()
@@ -133,15 +170,29 @@ class App:
         def work():
             draws = self.db.all_draws()
             if not draws:
-                return []
-            pool = PredictionEngine().generate(draws, count=200)
-            return smart_pick(pool, keep, drop, avoid)
+                return [], ""
+            if not deep:
+                pool = PredictionEngine().generate(draws, count=200)
+                return smart_pick(pool, keep, drop, avoid, count), ""
+            names = {f.name for f in fields(AIConfig)}
+            options = {k: v for k, v in load_ai_settings().items() if k in names}
+            options.update(simulations=200_000, prediction_count=60)
+            pool, report = AIPredictionSystem(AIConfig(**options)).predict(draws)
+            front, back = report.front_model_share, report.back_model_share
+            if front or back:
+                info = f"AI 选号完成：模型占比 前区 {front:.0%}、后区 {back:.0%}。"
+            else:
+                info = "AI 选号完成：模型没通过验证，本次占比为 0，按基线生成。"
+            return smart_pick(pool, keep, drop, avoid, count), info
 
-        def done(tickets):
+        def done(value):
+            tickets, info = value
             self.tickets = tickets
-            self.status = note if tickets else "没有符合条件的号码：请减少限制，或先更新开奖数据。"
+            self.status = info or note
+            if not tickets:
+                self.status = "没有符合条件的号码：请减少限制，或先更新开奖数据。"
 
-        self.run("正在生成号码…", work, done)
+        self.run("AI 正在计算，可能要几分钟…" if deep else "正在生成号码…", work, done)
 
     def save_tickets(self, issue):
         if not self.tickets:
@@ -241,20 +292,21 @@ class App:
             odd = sum(n % 2 for n in top.front)
             again = len(set(top.front) & set(latest.front)) if latest else 0
             self.text(W / 2, 236, f"前区和值 {sum(top.front)}　奇偶 {odd}:{5 - odd}　和上期重号 {again} 个", 11, MUTED)
-        self.button(W / 2 - 100, 285, "换一组号码", self.generate)
-        self.button(W / 2 + 100, 285, "记下这几注", lambda: self.save_tickets(issue))
-        for x, label, var in ((260, "胆码", self.keep), (510, "排除", self.drop)):
-            self.text(x, 338, label, 11, MUTED, anchor="e")
-            entry = tk.Entry(self.cv, textvariable=var, width=18, relief="solid", bd=1)
-            self.cv.create_window(x + 10, 338, window=entry, anchor="w")
-        box = tk.Checkbutton(self.cv, text="避开热门组合", variable=self.avoid, bg=BG, activebackground=BG)
-        self.cv.create_window(720, 338, window=box, anchor="w")
-        for i, t in enumerate(self.tickets[1:], 1):
-            y = 395 + (i - 1) * 50
-            self.cv.create_line(180, y - 25, 900, y - 25, fill=LINE)
-            self.link(self.text(200, y, f"第{i + 1}注  ↑", 11, MUTED), lambda i=i: self.promote(i))
-            self.balls(W / 2, y, t.front, t.back, 32, 10)
-            self.text(880, y, f"{t.score:.1f}" if t.score else "—", 11, MUTED, anchor="e")
+        self.button(W / 2 - 200, 285, "换一组号码", self.generate)
+        self.button(W / 2, 285, "AI 深度选号", lambda: self.generate(deep=True))
+        self.button(W / 2 + 200, 285, "记下这几注", lambda: self.save_tickets(issue))
+        self.text(270, 338, "想怎么选", 11, MUTED, anchor="e")
+        entry = tk.Entry(self.cv, textvariable=self.say, width=52, relief="solid", bd=1)
+        entry.bind("<Return>", lambda e: self.generate())
+        self.cv.create_window(285, 338, window=entry, anchor="w")
+        self.text(810, 338, "例：胆3和11，不要5，来8注", 9, MUTED, anchor="w")
+        others = self.tickets[1:]
+        step = min(50, 225 // max(len(others), 1))
+        for i, t in enumerate(others, 1):
+            y = 385 + (i - 1) * step
+            self.link(self.text(200, y, f"第{i + 1}注  ↑", 10, MUTED), lambda i=i: self.promote(i))
+            self.balls(W / 2, y, t.front, t.back, min(32, step - 3), 10)
+            self.text(880, y, f"{t.score:.1f}" if t.score else "—", 10, MUTED, anchor="e")
         if latest:
             f = " ".join(f"{n:02d}" for n in latest.front)
             b = " ".join(f"{n:02d}" for n in latest.back)
@@ -266,8 +318,15 @@ class App:
         rows = [(issue, t) for issue in sorted(self.saved, key=int, reverse=True) for t in self.saved[issue]]
         if not rows:
             self.text(W / 2, 300, "还没有记下号码。到“选号”页点“记下这几注”。", 13, MUTED)
+        if rows:
+            wins = sum(is_win(len(set(f) & set(draws[i].front)), len(set(b) & set(draws[i].back)))
+                       for i, (f, b) in rows if i in draws)
+            top = Counter(n for _, (f, _b) in rows for n in f).most_common(5)
+            self.text(W / 2, 90, f"记录 {len(self.saved)} 期 {len(rows)} 注　按每注 2 元计 {len(rows) * 2} 元　"
+                      f"达到中奖条件 {wins} 注", 13, bold=True)
+            self.text(W / 2, 118, "前区常选：" + "  ".join(f"{n:02d}（{c}次）" for n, c in top), 11, MUTED)
         for i, (issue, (front, back)) in enumerate(rows[:10]):
-            y = 130 + i * 50
+            y = 165 + i * 47
             d = draws.get(issue)
             self.text(100, y, f"第 {issue} 期", 11, MUTED, anchor="w")
             self.balls(W / 2 - 40, y, front, back, 32, 10)
