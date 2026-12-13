@@ -1,12 +1,18 @@
-from pathlib import Path
+import multiprocessing
 import sys
+from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-SRC_DIR = PROJECT_ROOT / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
-
-from dlt_analyzer_pro.cli import main
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    multiprocessing.freeze_support()
+    if len(sys.argv) == 1:
+        import new_ui
+        window = new_ui.tk.Tk()
+        new_ui.App(window)
+        window.mainloop()
+    else:
+        if "--full" in sys.argv:
+            sys.argv.remove("--full")
+        from dlt_analyzer_pro.cli import main
+        raise SystemExit(main())
