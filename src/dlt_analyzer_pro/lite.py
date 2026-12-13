@@ -1,4 +1,4 @@
-"""DLT Lite 7.0.0. Standard library only. Draws are chronological."""
+"""DLT Lite 7.1.0. Standard library only. Draws are chronological."""
 import csv
 import hashlib
 import json
@@ -12,13 +12,16 @@ from .models import Draw
 from .paths import resource_path
 from .updater import OfficialDrawUpdater, fetch_json
 
-VERSION = "7.0.0"
+VERSION = "7.1.0"
 WINDOWS = (15, 45, 120, 365)
 
 
 def prepare(path=None):
     db = Database(path)
     db.initialize()
+    healthy, detail = db.integrity_check()
+    if not healthy:
+        raise RuntimeError(f"数据库校验失败：{detail}")
     if not db.draw_count():
         with resource_path("dlt_history.csv").open(encoding="utf-8-sig") as stream:
             rows = list(csv.reader(stream))[1:]
@@ -32,6 +35,16 @@ def prepare(path=None):
 
 
 def rates(history, window, pool, picks):
+    if window == 0:
+        # 6.0 Bayesian posterior, retaining the marginal probability scale.
+        counts = [0.0] * pool
+        total = 20.0
+        for age, row in enumerate(reversed(history[-850:])):
+            weight = 0.992 ** age
+            total += weight
+            for n in row:
+                counts[n - 1] += weight
+        return [(x + 20 * picks / pool) / total for x in counts]
     sample = history[-window:]
     counts = Counter(n for row in sample for n in row)
     return [(counts[n] + 30 * picks / pool) / (len(sample) + 30)
@@ -43,24 +56,45 @@ def gain(pred, actual, prior):
                for n, p in enumerate(pred, 1)) / len(pred)
 
 
+def guard(folds, truth, prior):
+    """6.0 baseline guard on inclusion probabilities. Constant baseline loss."""
+    gains = [gain(p, y, prior) for p, y in zip(folds, truth, strict=True)]
+    reference = prior * (1 - prior)
+    delta = statistics.mean(gains)
+    boot = random.Random(20260721)
+    samples = sorted(sum(boot.choices(gains, k=len(gains))) / len(gains) / reference
+                     for _ in range(2000))
+    interval = [samples[49], samples[1950]]
+    # Minimize squared error along the segment from uniform to the model.
+    numerator = denominator = 0.0
+    for pred, actual in zip(folds, truth):
+        for n, value in enumerate(pred, 1):
+            numerator += (value - prior) * (int(n in actual) - prior)
+            denominator += (value - prior) ** 2
+    share = 0.0
+    if (denominator > 1e-15 and interval[0] > 0 and
+            delta > 2 * statistics.stdev(gains) / math.sqrt(len(gains))):
+        share = min(1.0, max(0.0, numerator / denominator))
+    return delta / reference, interval, share
+
+
 def zone(history, pool, picks, rng):
     prior = picks / pool
-    # Choose only on earlier folds. Freeze that choice for the final 40 checks.
     start = max(30, len(history) - 120)
     split = len(history) - 40
-    winner, skill, enabled = 0, None, False
+    winner, skill, interval, share = None, None, None, 0.0
     probs = [prior] * pool
     if split - start >= 40:
-        def gains(window, a, b):
-            return [gain(rates(history[:t], window, pool, picks), history[t], prior)
-                    for t in range(a, b)]
-        score, winner = max((statistics.mean(gains(w, start, split)), w) for w in WINDOWS)
-        held = gains(winner, split, len(history))
-        delta = statistics.mean(held)
-        skill = delta / (prior * (1 - prior))
-        enabled = score > 0 and delta > 2 * statistics.stdev(held) / math.sqrt(len(held))
-        if enabled:
-            probs = rates(history, winner, pool, picks)
+        def quality(w):
+            return statistics.mean(gain(rates(history[:t], w, pool, picks), history[t], prior)
+                                   for t in range(start, split))
+        winner = max((*WINDOWS, 0), key=quality)
+        held = [rates(history[:t], winner, pool, picks) for t in range(split, len(history))]
+        skill, interval, share = guard(held, history[split:], prior)
+        if quality(winner) <= 0:
+            share = 0.0
+        if share:
+            probs = [prior + share * (p - prior) for p in rates(history, winner, pool, picks)]
     # Fixed seed for each issue. Refreshing does not cherry-pick a new result.
     choices = list(range(1, pool + 1))
     numbers = []
@@ -69,7 +103,8 @@ def zone(history, pool, picks, rng):
         probs.pop(choices.index(n))
         choices.remove(n)
         numbers.append(n)
-    return dict(numbers=sorted(numbers), window=winner, skill=skill, enabled=enabled)
+    return dict(numbers=sorted(numbers), window=winner, skill=skill, enabled=share > 0,
+                interval=interval, share=share)
 
 
 def analyze(draws):
@@ -78,8 +113,24 @@ def analyze(draws):
             for key, pool, picks in (("front", 35, 5), ("back", 12, 2))}
 
 
+def audit(draws):
+    previous = 0
+    last_date = None
+    for draw in draws:
+        draw.validate()
+        if (len(draw.issue) != 5 or not draw.issue.isdecimal()
+                or int(draw.issue) <= previous or draw.issue.endswith("000")):
+            raise ValueError(f"期号异常或重复：{draw.issue}")
+        previous = int(draw.issue)
+        if draw.draw_date:
+            if last_date and draw.draw_date < last_date:
+                raise ValueError(f"开奖日期倒序：{draw.issue}")
+            last_date = draw.draw_date
+
+
 def snapshot(db, verified=False):
     draws = db.all_draws()
+    audit(draws)
     latest = draws[-1].issue
     digest = hashlib.sha256((VERSION + repr(draws)).encode()).hexdigest()
     with db.connect() as con:
@@ -103,6 +154,17 @@ def snapshot(db, verified=False):
     return latest, len(draws), result, reviews
 
 
+class CheckedUpdater(OfficialDrawUpdater):
+    def _fetch_range(self, start_issue, end_issue, max_pages):
+        batch, latest, pages = super()._fetch_range(start_issue, end_issue, max_pages)
+        merged = {d.issue: d for d in self.database.all_draws()}
+        merged.update((d.issue, d) for d in batch)
+        audit([merged[key] for key in sorted(merged)])
+        if latest and latest != max(merged):
+            raise ValueError("官网期号早于本地记录")
+        return batch, latest, pages
+
+
 def sync(db, fetcher=None):
     if fetcher is None:
         import sys
@@ -110,7 +172,8 @@ def sync(db, fetcher=None):
             from .lite_windows import fetch as fetcher
         else:
             fetcher = fetch_json
-    updater = OfficialDrawUpdater(db, fetcher)
+    db.automatic_backup(db.path.parent / "lite-backups", retention=5)
+    updater = CheckedUpdater(db, fetcher)
     outcome = updater.update()
     if outcome.latest_remote_issue != db.all_draws()[-1].issue:
         raise ValueError("官网期号与本地不一致")

@@ -17,7 +17,7 @@ BG, INK, MUTED, GREEN = "#F2F5F3", "#142E30", "#51696C", "#006E62"
 class App:
     def __init__(self, root, offline=False):
         self.root = root
-        root.title("大乐透  ·  轻量版 7.0")
+        root.title("大乐透  ·  轻量版 7.1")
         root.resizable(False, False)
         self.view = tk.Canvas(root, width=720, height=545, bg=BG, highlightthickness=0)
         self.view.pack()
@@ -87,7 +87,7 @@ class App:
         c = self.view
         c.delete("all")
         self.text(36, 39, "大乐透", 23, bold=True)
-        self.text(127, 41, "LITE   /   7.0", 13, GREEN, True)
+        self.text(127, 41, "LITE   /   7.1", 13, GREEN, True)
         self.text(684, 40, self.state, 14, MUTED, anchor="e")
         c.create_rectangle(32, 80, 688, 345, fill=INK, outline="")
         self.text(60, 114, "下一期参考组合" if self.state.startswith("已同步") else "本地参考组合",
@@ -107,7 +107,7 @@ class App:
             c.create_oval(x-32, 166, x+32, 230, fill=color, outline="")
             self.text(x, 198, f"{n:02d}", 26, INK, True, "center")
         active = [label for k, label in (("front", "前区"), ("back", "后区")) if result[k]["enabled"]]
-        self.text(60, 284, "、".join(active) + "启用频率模型" if active else "均匀随机", 17, "white", True)
+        self.text(60, 284, "、".join(active) + "启用加权模型" if active else "均匀随机", 17, "white", True)
         self.text(60, 311, "本期结果固定，重复同步不会换号。" if active else
                   "尚无可靠优势，同一期同步不会换号。", 14, "#C1D8D4")
         c.create_rectangle(32, 363, 688, 485, fill="white", outline="")
@@ -123,9 +123,11 @@ class App:
             for i, (key, name) in enumerate((("front", "前区"), ("back", "后区"))):
                 d = result[key]
                 line = "历史不足" if d["skill"] is None else (
-                    f"候选窗口 {d['window']} 期     最近 40 期相对均匀基线的误差改善 {d['skill']:+.2%}")
+                    ("贝叶斯衰减" if not d["window"] else f"频率 {d['window']} 期")
+                    + f"   权重 {d['share']:.0%}   改善 {d['skill']:+.2%}   "
+                    + f"95% 区间 [{d['interval'][0]:+.2%}, {d['interval'][1]:+.2%}]")
                 self.text(45, 512 + i * 31, f"{name}   {line}", 14)
-            self.text(45, 575, "改善为负代表误差更大。仅在选模和留出验证均通过时启用模型。", 14, MUTED)
+            self.text(45, 575, "改善指最近 40 期候选模型相对均匀基线的误差降幅。区间跨零时停用。", 14, MUTED)
         height = 635 if self.detail else 545
         c.config(height=height)
         self.text(360, height-29, "历史表现不保证未来结果   ·   开奖信息以官方公布为准", 13, MUTED, anchor="center")

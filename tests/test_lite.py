@@ -46,3 +46,58 @@ def test_lite_gate():
     switched = fixed[:-40] + [(3 + 2*(i % 5), 4 + 2*(i % 5)) for i in range(40)]
     assert not zone(switched, 12, 2, random.Random(42))["enabled"]
     assert zone(fixed[:25], 12, 2, random.Random(42))["skill"] is None
+
+
+def test_guard_rejects_wrong_predictions_and_shrinks_overconfidence():
+    from dlt_analyzer_pro.lite import guard
+
+    bad = guard([[0., 1.]] * 40, [(1,)] * 40, 0.5)
+    assert bad[0] < 0 and bad[1][1] < 0 and bad[2] == 0
+    folds = [[1., 0.]] * 40
+    actual = [(1,)] * 36 + [(2,)] * 4
+    skill, interval, share = guard(folds, actual, 0.5)
+    assert skill == pytest.approx(0.6)
+    assert interval[0] > 0 and share == pytest.approx(0.8)
+    assert guard(folds, actual, 0.5) == (skill, interval, share)
+
+
+def test_lite_bayesian_matches_decayed_prior():
+    from dlt_analyzer_pro.lite import rates
+
+    values = rates([(1,), (2,)], 0, 3, 1)
+    assert sum(values) == pytest.approx(1)
+    assert values[1] == pytest.approx((20 / 3 + 1) / (21 + 0.992))
+    assert values[1] > values[0] > values[2]
+
+
+def test_lite_no_lookahead_in_window_choice():
+    prefix = [(1, 2)] * 150
+    a = zone(prefix + [(1, 2)] * 40, 12, 2, random.Random(1))
+    b = zone(prefix + [(3, 4)] * 40, 12, 2, random.Random(1))
+    assert a["window"] == b["window"]
+    assert a["enabled"] and not b["enabled"]
+
+
+def test_invalid_batch_is_rejected_before_write_and_backup_verified(tmp_path):
+    from dlt_analyzer_pro.lite import audit
+    from dlt_analyzer_pro.database import Database
+
+    db = prepare(tmp_path / "sample.db")
+    original = db.all_draws()
+    with pytest.raises(ValueError):
+        audit([original[0], original[0]])
+
+    def reversed_dates(_):
+        return {"success": True, "value": {"list": [
+            dict(lotteryDrawNum=d.issue, lotteryDrawResult=" ".join(map(str, d.front + d.back)),
+                 lotteryDrawTime="2026-01-01" if d == original[-1] else "2026-01-02")
+            for d in original[-50:]]}}
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="日期倒序"):
+            sync(db, reversed_dates)
+    assert db.all_draws() == original
+    backups = db.list_backups(tmp_path / "lite-backups")
+    assert len(backups) == 1
+    assert Database(backups[0]).integrity_check()[0]
+    assert Database(backups[0]).all_draws() == original
