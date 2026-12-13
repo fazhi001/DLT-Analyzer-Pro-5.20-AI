@@ -6,3 +6,6 @@ build/
 dist/
 release/
 *.egg-info/
+lite-backups/
+*.db-wal
+*.db-shm

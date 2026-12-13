@@ -7,12 +7,13 @@ import random
 import statistics
 from collections import Counter
 
+from . import __version__
 from .database import Database
 from .models import Draw
 from .paths import resource_path
 from .updater import OfficialDrawUpdater, fetch_json
 
-VERSION = "7.1.0"
+VERSION = __version__
 WINDOWS = (15, 45, 120, 365)
 
 
