@@ -1,4 +1,5 @@
 """DLT 7 Lite desktop entry point."""
+import ctypes
 import logging
 import queue
 import sys
@@ -9,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from dlt_analyzer_pro.lite import prepare, snapshot, sync
-from dlt_analyzer_pro.paths import ensure_app_dirs
+from dlt_analyzer_pro.paths import ensure_app_dirs, resource_path
+from dlt_analyzer_pro import __version__
 
 BG, INK, MUTED, GREEN = "#F2F5F3", "#142E30", "#51696C", "#006E62"
 
@@ -17,22 +19,32 @@ BG, INK, MUTED, GREEN = "#F2F5F3", "#142E30", "#51696C", "#006E62"
 class App:
     def __init__(self, root, offline=False):
         self.root = root
-        root.title("大乐透  ·  轻量版 7.1")
+        root.title("大乐透 Lite  ·  " + __version__)
+        if sys.platform == "win32":
+            root.iconbitmap(default=str(resource_path("app.ico")))
+        self.art = {k: tk.PhotoImage(file=str(resource_path("ui", k + ".png")))
+                    for k in ("panel", "logo", "review", "sync", "hover")}
+        if sys.platform != "win32":
+            root.iconphoto(True, self.art["logo"])
         root.resizable(False, False)
-        self.view = tk.Canvas(root, width=720, height=545, bg=BG, highlightthickness=0)
+        self.view = tk.Canvas(root, width=760, height=550, bg=BG, highlightthickness=0)
         self.view.pack()
         self.data = None
         self.detail = self.busy = False
         self.state = "正在读取本地记录"
         self.events = queue.Queue()
         self.timer = None
-        self.button = tk.Button(root, text="同步并分析", font=("Microsoft YaHei UI", -15, "bold"),
-                                fg="white", bg=GREEN, activebackground="#07544D",
-                                activeforeground="white", relief="flat", bd=0,
-                                cursor="hand2", command=self.start)
-        self.more = tk.Button(root, text="查看依据  ↓", command=self.toggle,
-                              fg=GREEN, bg="white", activebackground="white",
-                              relief="flat", bd=0, cursor="hand2", font=("Microsoft YaHei UI", -14))
+        self.button = tk.Button(root, image=self.art["sync"], compound="center",
+                                font=("Microsoft YaHei UI", -15, "bold"),
+                                fg="#075949", bg="#075E59", activeforeground="#075949",
+                                activebackground="#075E59", relief="flat", bd=0,
+                                highlightthickness=0, cursor="hand2", command=self.start)
+        self.button.bind("<Enter>", lambda _: self.button.config(image=self.art["hover"]))
+        self.button.bind("<Leave>", lambda _: self.button.config(image=self.art["sync"]))
+        self.more = tk.Button(root, command=self.toggle, fg=GREEN, bg="white",
+                              activeforeground=INK, activebackground="white",
+                              relief="flat", bd=0, cursor="hand2",
+                              font=("Microsoft YaHei UI", -14, "bold"))
         root.bind("<F5>", lambda _: self.start())
         self.paint()
         if not offline:
@@ -86,55 +98,72 @@ class App:
     def paint(self):
         c = self.view
         c.delete("all")
-        self.text(36, 39, "大乐透", 23, bold=True)
-        self.text(127, 41, "LITE   /   7.1", 13, GREEN, True)
-        self.text(684, 40, self.state, 14, MUTED, anchor="e")
-        c.create_rectangle(32, 80, 688, 345, fill=INK, outline="")
-        self.text(60, 114, "下一期参考组合" if self.state.startswith("已同步") else "本地参考组合",
-                  18, "white", True)
+        c.create_image(52, 45, image=self.art["logo"])
+        self.text(84, 44, "大乐透", 23, bold=True)
+        self.text(170, 46, "LITE   " + __version__, 13, GREEN, True)
+        status = "#BC7226" if "失败" in self.state else MUTED if self.busy else GREEN
+        title = c.create_text(728, 45, text=self.state, anchor="e", fill=status,
+                              font=("Microsoft YaHei UI", -14))
+        x = c.bbox(title)[0] - 13
+        c.create_oval(x-4, 41, x+4, 49, fill=status, outline="")
+        c.create_image(32, 88, image=self.art["panel"], anchor="nw")
         self.button.configure(state="disabled" if self.busy else "normal",
-                              text="同步中…" if self.busy else "同步并分析")
-        c.create_window(586, 295, window=self.button, width=145, height=44)
+                              text="      " + ("同步中…" if self.busy else "同步并分析"))
+        c.create_window(623, 326, window=self.button, width=146, height=42)
         self.more.place_forget()
+        self.text(64, 125, "下一期参考组合" if self.state.startswith("已同步") else "本地参考组合",
+                  20, "white", True)
+        if self.data:
+            issue, count, result, reviews = self.data
+            self.text(696, 125, f"截至第 {issue} 期    /    共 {count} 期", 14, "#D7F6EF", anchor="e")
+            numbers = result["front"]["numbers"] + result["back"]["numbers"]
+        else:
+            numbers = [None] * 7
+        for i, number in enumerate(numbers):
+            c.create_text(101 + 85*i + (48 if i >= 5 else 0), 209,
+                          text=f"{number:02d}" if number else "–",
+                          font=("Segoe UI", -29, "bold"), fill="#302818" if i < 5 else INK)
+        for x, label, color in ((271, "前 区", "#FFE09C"), (616, "后 区", "#9AF3DD")):
+            self.text(x, 263, label, 13, color, True, "center")
         if not self.data:
-            self.text(60, 190, "正在准备历史数据…" if self.busy else "未能加载数据，请重试。", 17, "white")
+            self.text(64, 326, "正在读取记录…" if self.busy else "读取失败，请重试", 16, "white")
             return
-        issue, count, result, reviews = self.data
-        self.text(658, 114, f"截至 {issue} 期   /   共 {count} 期", 14, "#C1D8D4", anchor="e")
-        for i, n in enumerate(result["front"]["numbers"] + result["back"]["numbers"]):
-            x = 100 + 82 * i + (28 if i >= 5 else 0)
-            color = "#F9D484" if i < 5 else "#90E2D4"
-            c.create_oval(x-32, 166, x+32, 230, fill=color, outline="")
-            self.text(x, 198, f"{n:02d}", 26, INK, True, "center")
         active = [label for k, label in (("front", "前区"), ("back", "后区")) if result[k]["enabled"]]
-        self.text(60, 284, "、".join(active) + "启用加权模型" if active else "均匀随机", 17, "white", True)
-        self.text(60, 311, "本期结果固定，重复同步不会换号。" if active else
-                  "尚无可靠优势，同一期同步不会换号。", 14, "#C1D8D4")
-        c.create_rectangle(32, 363, 688, 485, fill="white", outline="")
-        self.text(58, 395, "自动复盘", 17, bold=True)
+        self.text(64, 313, "、".join(active) + "启用加权模型" if active else "均匀随机", 16, "white", True)
+        self.text(64, 339, "同一期重复同步不会换号。" if active else
+                  "模型暂未显示可靠优势，同一期重复同步不会换号。", 14, "#C1D8D4")
+        c.create_image(32, 384, image=self.art["review"], anchor="nw")
+        self.text(123, 419, "自动复盘", 17, bold=True)
         self.more.configure(text="收起依据  ↑" if self.detail else "查看依据  ↓")
-        self.more.place(x=551, y=377, width=115, height=36)
+        self.more.place(x=584, y=419, width=121, height=38)
         if reviews:
             last, front, back = reviews[0]
-            self.text(58, 445, f"第 {last} 期命中前区 {front} 个、后区 {back} 个     ·     已复盘 {len(reviews)} 期")
+            line = f"第 {last} 期命中前区 {front} 个、后区 {back} 个   ·   已复盘 {len(reviews)} 期"
         else:
-            self.text(58, 445, "同步成功后自动记录，下一期开奖并同步后显示命中情况。", 15, MUTED)
+            line = "同步后自动记录，下期开奖后在这里查看命中情况。"
+        self.text(123, 455, line, 14, MUTED)
         if self.detail:
             for i, (key, name) in enumerate((("front", "前区"), ("back", "后区"))):
                 d = result[key]
-                line = "历史不足" if d["skill"] is None else (
-                    ("贝叶斯衰减" if not d["window"] else f"频率 {d['window']} 期")
-                    + f"   权重 {d['share']:.0%}   改善 {d['skill']:+.2%}   "
-                    + f"95% 区间 [{d['interval'][0]:+.2%}, {d['interval'][1]:+.2%}]")
-                self.text(45, 512 + i * 31, f"{name}   {line}", 14)
-            self.text(45, 575, "改善指最近 40 期候选模型相对均匀基线的误差降幅。区间跨零时停用。", 14, MUTED)
-        height = 635 if self.detail else 545
+                y = 521 + i * 32
+                self.text(53, y, name, 14, GREEN, True)
+                if d["skill"] is None:
+                    self.text(110, y, "历史不足", 14)
+                    continue
+                self.text(110, y, "贝叶斯衰减" if not d["window"] else f"频率 {d['window']} 期", 14)
+                self.text(232, y, f"权重 {d['share']:.0%}", 14)
+                self.text(336, y, f"改善 {d['skill']:+.2%}", 14)
+                self.text(477, y, f"95% 区间 [{d['interval'][0]:+.2%}, {d['interval'][1]:+.2%}]", 14)
+            self.text(53, 586, "改善指最近 40 期候选模型相对均匀基线的误差降幅。区间跨零时停用。", 14, MUTED)
+        height = 646 if self.detail else 550
         c.config(height=height)
-        self.text(360, height-29, "历史表现不保证未来结果   ·   开奖信息以官方公布为准", 13, MUTED, anchor="center")
+        self.text(380, height-29, "历史表现不保证未来结果   ·   开奖信息以官方公布为准", 13, MUTED, anchor="center")
 
 
 def main():
     testing = "--self-test" in sys.argv
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DLT.Lite.Desktop")
     root = tk.Tk()
     if testing:
         root.withdraw()

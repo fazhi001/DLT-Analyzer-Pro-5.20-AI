@@ -5,7 +5,7 @@ a = Analysis(
     ['lite.py'],
     pathex=['src'],
     binaries=[],
-    datas=[('resources/dlt_history.csv', 'resources')],
+    datas=[('resources', 'resources')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

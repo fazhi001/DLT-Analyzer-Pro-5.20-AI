@@ -1,6 +1,8 @@
-# 大乐透 Lite 7.1
+# 大乐透 Lite 7.1.1
 
-[下载 Windows x64 单文件程序](https://github.com/fazhi001/DLT-Lite/releases/latest/download/DLT-Lite-7.exe) · [下载 7.1 源码](https://github.com/fazhi001/DLT-Lite/archive/refs/heads/main.zip) · [SHA-256 校验值](DLT-Lite-7.sha256)
+[下载 Windows x64 单文件程序](https://github.com/fazhi001/DLT-Lite/releases/latest/download/DLT-Lite-7.exe) · [下载 7.1.1 源码](https://github.com/fazhi001/DLT-Lite/archive/refs/heads/main.zip) · [SHA-256 校验值](DLT-Lite-7.sha256)
+
+![主界面示例](preview.png)
 
 双击 DLT-Lite-7.exe 即可。首次启动需要几秒钟解包，无需安装 Python。轻量版仅分析大乐透。
 
