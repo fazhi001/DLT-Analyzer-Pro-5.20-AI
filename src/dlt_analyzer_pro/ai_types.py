@@ -61,6 +61,7 @@ class AIConfig:
     auto_backup: bool = True
     backup_retention: int = 10
     leakage_guard: bool = True
+    normalize_components: bool = False
 
     @staticmethod
     def _normalize_mapping(values: Mapping[str, float]) -> dict[str, float]:

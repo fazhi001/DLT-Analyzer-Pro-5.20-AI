@@ -87,7 +87,7 @@ def training_fingerprint(
 ) -> str:
     selected = recent_five_years(draws)
     base = dataset_fingerprint(selected)
-    payload = f"{base}|{zone}|{model_name}|{int(estimators)}|{int(seed)}|cal={int(bool(calibration))}|v4.1"
+    payload = f"{base}|{zone}|{model_name}|{int(estimators)}|{int(seed)}|cal={int(bool(calibration))}|v6-k12"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

@@ -82,14 +82,47 @@ def omission_cycle_scores(draws: list[Draw], zone: str) -> np.ndarray:
     return _normalize(output)
 
 
+def adaptive_frequency(matrix: np.ndarray, picks: int) -> tuple[np.ndarray, dict[int, float]]:
+    """Return marginal inclusion estimates and mixture weights (0 = uniform)."""
+    n, pool = matrix.shape
+    prior = np.full(pool, picks / pool)
+    # Reserve at least 30 training draws and 40 one-step evaluations.
+    if n < 70:
+        return prior, {0: 1.0}
+    prefix = np.vstack((np.zeros(pool), np.cumsum(matrix, axis=0, dtype=float)))
+    times = np.arange(max(30, n - 120), n + 1)
+    actual = matrix[times[:-1]]
+    baseline = np.mean((actual - prior) ** 2, axis=1)
+    forecasts = {}
+    evidence = {}
+    for window in (15, 45, 120, 365):
+        starts = np.maximum(0, times - window)
+        counts = prefix[times] - prefix[starts]
+        # Smooth short histories with 30 draws of uniform prior mass.
+        estimates = (counts + 30 * prior) / ((times - starts)[:, None] + 30)
+        forecasts[window] = estimates[-1]
+        gain = baseline - np.mean((actual - estimates[:-1]) ** 2, axis=1)
+        # Conservative heuristic, not a significance test.
+        margin = gain.mean() - 2 * gain.std(ddof=1) / np.sqrt(len(gain))
+        evidence[window] = max(0.0, float(margin))
+
+    total = sum(evidence.values())
+    # Keep weak improvements close to uniform even if only one window wins.
+    scale = total + 0.01 * prior[0] * (1 - prior[0])
+    weights = {w: value / scale for w, value in evidence.items()}
+    weights[0] = 1.0 - sum(weights.values())
+    result = weights[0] * prior
+    for window, estimate in forecasts.items():
+        result += weights[window] * estimate
+    return result, weights
+
+
 def frequency_scores(draws: list[Draw], zone: str) -> np.ndarray:
-    selected = recent_five_years(draws)
-    matrix = presence_matrix(selected, zone).astype(float)
-    age = np.arange(len(selected) - 1, -1, -1, dtype=float)
-    weights = np.power(0.985, age)
-    recent = (weights @ matrix) / weights.sum()
-    short = matrix[-30:].mean(axis=0)
-    return _normalize(0.55 * recent + 0.45 * short)
+    matrix = presence_matrix(recent_five_years(draws), zone)
+    picks = 5 if zone == "front" else 2
+    rates, _ = adaptive_frequency(matrix, picks)
+    # Preserve shrinkage on the ensemble's 0..1 scale. Min-max would undo it.
+    return np.clip(0.5 * rates / (picks / matrix.shape[1]), 0, 1)
 
 
 @dataclass(slots=True)
@@ -102,7 +135,15 @@ class TrainedMLModel:
     calibrator: ProbabilityCalibrator
 
 
-def _build_estimator(
+def _build_estimator(*args, **kwargs):
+    # The selector is refit inside each training fold, before validation.
+    from sklearn.feature_selection import SelectKBest, f_classif
+    from sklearn.pipeline import make_pipeline
+
+    return make_pipeline(SelectKBest(f_classif, k=12), _tree(*args, **kwargs))
+
+
+def _tree(
     model_name: str,
     count: int,
     scale_pos_weight: float,

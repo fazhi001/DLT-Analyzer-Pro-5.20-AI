@@ -199,6 +199,31 @@ def _zone_weight_vector(
     return quality, target, final
 
 
+def tune_weights(folds, targets, names, picks):
+    """Choose team size on chronological one-step losses within selection only."""
+    def rank(end):
+        return sorted(names, key=lambda name: np.mean([
+            _brier(fold[name], truth, picks)
+            for fold, truth in zip(folds[:end], targets[:end])
+        ]))
+
+    # Compare sparse teams with a uniform forecast. Ties favor uniform.
+    errors = np.zeros(len(names) + 1)
+    uniform = np.full_like(targets[0], 1 / len(targets[0]), dtype=float)
+    for t in range(len(folds) // 2, len(folds)):
+        errors[0] += _brier(uniform, targets[t], picks)
+        total = np.zeros_like(uniform)
+        for k, name in enumerate(rank(t), 1):
+            total += folds[t][name]
+            errors[k] += _brier(total / k, targets[t], picks)
+    size = int(np.argmin(errors))
+    winners = rank(len(folds))[:size]
+    # A zero-sized team keeps a diagnostic ranking but gets zero deployed share.
+    if not winners:
+        winners = list(names)
+    return np.array([float(name in winners) / len(winners) for name in names]), size
+
+
 def evaluate_dynamic_weights(
     draws: list[Draw],
     periods: int = 30,
@@ -210,6 +235,7 @@ def evaluate_dynamic_weights(
     recency_decay: float = 0.97,
     seed: int = 20260721,
     progress=None,
+    compete: bool = False,
 ) -> DynamicWeightResult:
     """Rank components by rolling OOS Brier and apply a uniform-baseline guard."""
     selected = recent_five_years(draws)
@@ -240,19 +266,19 @@ def evaluate_dynamic_weights(
         front_components, _ = component_scores(
             training,
             "front",
-            estimators=max(30, min(int(estimators), 120) // 2),
-            random_state=seed + index,
+            estimators=estimators if compete else max(30, min(int(estimators), 120) // 2),
+            random_state=seed + (0 if compete else index),
             include_ml=include_ml,
-            fast_ml=True,
+            fast_ml=not compete,
             calibrate=calibrate,
         )
         back_components, _ = component_scores(
             training,
             "back",
-            estimators=max(30, min(int(estimators), 120) // 2),
-            random_state=seed + index + 1,
+            estimators=estimators if compete else max(30, min(int(estimators), 120) // 2),
+            random_state=seed + (0 if compete else index) + 1,
             include_ml=include_ml,
-            fast_ml=True,
+            fast_ml=not compete,
             calibrate=calibrate,
         )
         front_components = {
@@ -322,6 +348,14 @@ def evaluate_dynamic_weights(
         front_final = current.copy()
         back_final = current.copy()
 
+    if compete and has_independent_guard:
+        front_final, front_size = tune_weights(
+            front_folds[:selection_count], front_targets[:selection_count], component_names, 5
+        )
+        back_final, back_size = tune_weights(
+            back_folds[:selection_count], back_targets[:selection_count], component_names, 2
+        )
+
     front_weights = {
         name: float(front_final[index])
         for index, name in enumerate(component_names)
@@ -366,6 +400,11 @@ def evaluate_dynamic_weights(
             back_targets[guard_start:],
             2,
         )
+        if compete:
+            if not front_size:
+                front_share = 0.0
+            if not back_size:
+                back_share = 0.0
         front_bss = front_guard.raw_bss
         back_bss = back_guard.raw_bss
         front_bss_interval = (front_guard.bss_ci_lower, front_guard.bss_ci_upper)

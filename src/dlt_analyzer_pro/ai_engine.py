@@ -467,6 +467,11 @@ class AIPredictionSystem:
             use_registry=bool(registry),
             persist_registry=bool(registry),
         )
+        if self.config.normalize_components:
+            for components in (front_components, back_components):
+                for name, scores in components.items():
+                    values = np.maximum(scores, 1e-9)
+                    components[name] = values / values.sum()
         front_probability = _weighted_ensemble(front_components, front_weights)
         back_probability = _weighted_ensemble(back_components, back_weights)
         front_probability = blend_with_uniform(

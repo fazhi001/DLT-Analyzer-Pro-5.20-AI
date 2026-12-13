@@ -15,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from dlt_analyzer_pro.ticket_review import review_line
+from dlt_analyzer_pro import competition
 from dlt_analyzer_pro.ai_engine import AIPredictionSystem
 from dlt_analyzer_pro.ai_settings import load_ai_settings
 from dlt_analyzer_pro.ai_types import AIConfig
@@ -23,7 +25,7 @@ from dlt_analyzer_pro.bootstrap import initialize_application
 from dlt_analyzer_pro.predictor import Prediction, PredictionEngine, next_issue
 from dlt_analyzer_pro.updater import OfficialDrawUpdater
 
-BG, INK, MUTED, LINE, RED = "#FAFAF8", "#1D1B19", "#77726C", "#E6E3DE", "#C4182B"
+BG, INK, MUTED, LINE, RED = "#F2F6FA", "#142C44", "#51697E", "#D7E2EC", "#116D68"
 FONT = "Microsoft YaHei UI"
 W = 1080
 SAVE = Path.home() / ".dlt_my_numbers.json"
@@ -98,7 +100,8 @@ class App:
         self.db = initialize_application()
         self.tickets, self.result, self.page = [], None, "选号"
         self.status = "正在准备…"
-        root.title("大乐透分析")
+        self.league = None
+        root.title("大乐透分析 6.0 · 智能分析中心")
         root.configure(bg=BG)
         root.resizable(False, False)
         self.cv = tk.Canvas(root, width=W, height=720, bg=BG, highlightthickness=0)
@@ -170,23 +173,24 @@ class App:
         def work():
             draws = self.db.all_draws()
             if not draws:
-                return [], ""
+                return [], "", None
             if not deep:
                 pool = PredictionEngine().generate(draws, count=200)
-                return smart_pick(pool, keep, drop, avoid, count), ""
-            names = {f.name for f in fields(AIConfig)}
-            options = {k: v for k, v in load_ai_settings().items() if k in names}
-            options.update(simulations=200_000, prediction_count=60)
-            pool, report = AIPredictionSystem(AIConfig(**options)).predict(draws)
+                return smart_pick(pool, keep, drop, avoid, count), "", None
+            config = self.ai_config()
+            league = competition.evaluate(draws, config)
+            pool, report = AIPredictionSystem(competition.deploy(config, league)).predict(draws)
             front, back = report.front_model_share, report.back_model_share
             if front or back:
                 info = f"AI 选号完成：模型占比 前区 {front:.0%}、后区 {back:.0%}。"
             else:
                 info = "AI 选号完成：模型没通过验证，本次占比为 0，按基线生成。"
-            return smart_pick(pool, keep, drop, avoid, count), info
+            return smart_pick(pool, keep, drop, avoid, count), info, league
 
         def done(value):
-            tickets, info = value
+            tickets, info, league = value
+            if league is not None:
+                self.league = league
             self.tickets = tickets
             self.status = info or note
             if not tickets:
@@ -208,7 +212,7 @@ class App:
     def update_data(self):
         def done(r):
             self.status = f"数据已更新：新增 {r.added} 期。"
-            self.result = None
+            self.result = self.league = None
             self.root.after(200, self.generate)
 
         self.run("正在获取开奖数据…", lambda: OfficialDrawUpdater(self.db).update(), done)
@@ -253,8 +257,8 @@ class App:
             x += size + gap
 
     def nav(self):
-        self.text(60, 40, "大乐透分析", 15, bold=True, anchor="w")
-        for x, name in ((590, "选号"), (710, "我的号码"), (840, "模型可信度"), (975, "完整版功能")):
+        self.text(60, 40, "大乐透分析   /   6.0", 15, bold=True, anchor="w")
+        for x, name in ((410, "分析中心"), (570, "选号"), (710, "我的号码"), (840, "模型可信度"), (975, "完整版功能")):
             on = name == self.page
             item = self.text(x, 40, name, 11, INK if on else MUTED, on)
             if on:
@@ -277,7 +281,7 @@ class App:
         self.cv.delete("all")
         self.cv.config(cursor="")
         self.nav()
-        {"选号": self.home, "我的号码": self.mine, "模型可信度": self.trust}[self.page]()
+        {"分析中心": self.dashboard, "选号": self.home, "我的号码": self.mine, "模型可信度": self.trust}[self.page]()
         self.text(60, 695, self.status, 10, RED, anchor="w")
         self.link(self.text(1020, 695, "更新开奖数据", 10, MUTED, anchor="e"), self.update_data)
 
@@ -325,6 +329,7 @@ class App:
             self.text(W / 2, 90, f"记录 {len(self.saved)} 期 {len(rows)} 注　按每注 2 元计 {len(rows) * 2} 元　"
                       f"达到中奖条件 {wins} 注", 13, bold=True)
             self.text(W / 2, 118, "前区常选：" + "  ".join(f"{n:02d}（{c}次）" for n, c in top), 11, MUTED)
+            self.text(W / 2, 620, review_line(self.saved, draws), 11, bold=True)
         for i, (issue, (front, back)) in enumerate(rows[:10]):
             y = 165 + i * 47
             d = draws.get(issue)
@@ -332,7 +337,57 @@ class App:
             self.balls(W / 2 - 40, y, front, back, 32, 10)
             result = f"中 前{len(set(front) & set(d.front))} 后{len(set(back) & set(d.back))}" if d else "未开奖"
             self.text(980, y, result, 12, INK if d else MUTED, bool(d), anchor="e")
-        self.text(W / 2, 650, "奖级和奖金以体彩官方公布为准。", 10, MUTED)
+        self.text(W / 2, 650, "统计包含手动筛选的号码，仅供复盘。奖级和奖金以体彩官方公布为准。", 10, MUTED)
+
+    @staticmethod
+    def ai_config():
+        names = {f.name for f in fields(AIConfig)}
+        options = {k: v for k, v in load_ai_settings().items() if k in names}
+        options.update(simulations=200_000, prediction_count=60)
+        return AIConfig(**options)
+
+    def compete(self):
+        def work():
+            return competition.evaluate(self.db.all_draws(), self.ai_config(), refresh=True)
+
+        def done(result):
+            self.league = result
+            self.status = "评估已保存。AI 深度选号会自动复用相同数据和配置的结果。"
+
+        self.run("正在逐期训练六种模型，首次评估可能需要几分钟…", work, done)
+
+    def dashboard(self):
+        r = self.league
+        self.text(60, 105, "模型竞争与误差分析", 19, bold=True, anchor="w")
+        self.button(915, 105, "重新评估" if r else "开始评估", self.compete)
+        if not r or not r.rankings:
+            self.text(W / 2, 275, "前区与后区分别评估，未通过验证时使用均匀基线", 16, bold=True)
+            self.text(W / 2, 325, r.guard_notes[0] if r else
+                      "点击开始评估，或在选号页运行 AI 深度选号。首次训练耗时较长。", 11, MUTED)
+            return
+        for i, (title, zone) in enumerate((("前区", "front"), ("后区", "back"))):
+            x = 60 + i * 490
+            self.cv.create_rectangle(x, 153, x + 470, 278, fill="white", outline=LINE)
+            share = getattr(r, zone + "_model_share")
+            skill = getattr(r, zone + "_bss")
+            uncertainty = getattr(r, zone + "_uncertainty")
+            self.text(x + 20, 180, title + " · 实际模型占比", 11, MUTED, anchor="w")
+            self.text(x + 20, 230, f"{share:.1%}", 24, RED, True, "w")
+            self.text(x + 200, 209, f"留出集 BSS   {skill:+.2%}", 11, anchor="w")
+            self.text(x + 200, 239, f"模型分歧       {uncertainty:.2%}", 11, MUTED, anchor="w")
+        xs = (170, 390, 565, 750, 920)
+        for x, label in zip(xs, ("模型", "前区误差", "后区误差", "前区实际权重", "后区实际权重")):
+            self.text(x, 310, label, 11, MUTED, True)
+        for i, row in enumerate(r.rankings):
+            y = 350 + i * 38
+            self.cv.create_line(60, y - 18, 1020, y - 18, fill=LINE)
+            fw = r.front_weights[row.model_name] * r.front_model_share
+            bw = r.back_weights[row.model_name] * r.back_model_share
+            for x, value in zip(xs, (row.label, f"{row.front_brier:.5f}", f"{row.back_brier:.5f}",
+                                     f"{fw:.2%}", f"{bw:.2%}")):
+                self.text(x, y, value, 11, RED if x >= 750 else INK)
+        self.text(60, 597, "选权期 Brier 误差越低越好。留出集 BSS 为正表示候选组合优于均匀基线。", 11, anchor="w")
+        self.text(60, 632, f"滚动评估 {r.periods} 期   /   {r.generated_at}   /   剩余权重归均匀基线，历史表现不保证未来结果。", 10, MUTED, anchor="w")
 
     def trust(self):
         r = self.result
